@@ -1,0 +1,20 @@
+.venv/
+__pycache__/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+.env
+*.py[cod]
+*.db
+data/
+*.log
+
+
+# Generated package files
+*.egg-info/
+
+# Build artifacts
+build/
+dist/

@@ -1,0 +1,41 @@
+{
+  "dataset": "ameau01/synthetic-it-support-tickets",
+  "revision": "e5ebd6c6bb955c136c9f45b6fe1503d8331d0a91",
+  "source_url": "https://huggingface.co/datasets/ameau01/synthetic-it-support-tickets",
+  "license": "MIT",
+  "record_count_expected": 745,
+  "synthetic": true,
+  "local_files": [
+    "data/raw/ameau01/train.parquet",
+    "data/raw/ameau01/pii.json",
+    "data/raw/ameau01/retention.json"
+  ],
+  "mapping": {
+    "searchable_text": [
+      "ticket.submitted_title",
+      "ticket.submitted_description",
+      "diagnostics.summary",
+      "diagnostics.observed_errors",
+      "diagnostics.steps",
+      "correspondence.message",
+      "root_cause",
+      "resolution.steps"
+    ],
+    "metadata": [
+      "record_id",
+      "record_type",
+      "status",
+      "ticket.priority",
+      "ticket.applications",
+      "ticket.environment",
+      "ticket.sla_plan",
+      "ticket.submitted_at"
+    ],
+    "cmdb_ci": "not provided; do not invent"
+  },
+  "preparation": {
+    "pii_sidecar": "Replace only declared PII values at their listed field paths.",
+    "retention_sidecar": "Check listed technical values remain after PII removal.",
+    "raw_personal_values": "never write them into prepared JSONL or logs"
+  }
+}
