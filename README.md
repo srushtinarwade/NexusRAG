@@ -1,6 +1,6 @@
 # NexusRAG
 
-NexusRAG is a standalone, configurable retrieval service. ResolveIQ is the first planned client; other applications can use the same versioned API with their own tenant and collections.
+NexusRAG is a standalone, configurable retrieval service. applications can use the same versioned API with their own tenant and collections.
 
 ## Current milestone
 
