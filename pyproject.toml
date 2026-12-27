@@ -10,7 +10,7 @@ requires-python = ">=3.11"
 dependencies = [
     "alembic>=1.13,<2",
     "fastapi>=0.115,<1",
-    "opensearch-py>=2.7,<4",
+    "opensearch-py>=2.7,<3",
     "pgvector>=0.4,<1",
     "psycopg[binary]>=3.2,<4",
     "python-dotenv>=1.0,<2",
