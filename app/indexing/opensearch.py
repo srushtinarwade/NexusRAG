@@ -51,6 +51,15 @@ def ensure_index() -> str:
             },
             "mappings": {
                 "dynamic": "strict",
+                "dynamic_templates": [
+                    {
+                        "metadata_strings": {
+                            "path_match": "metadata.*",
+                            "match_mapping_type": "string",
+                            "mapping": {"type": "keyword", "ignore_above": 512},
+                        }
+                    }
+                ],
                 "properties": {
                     "tenant_id": {"type": "keyword"},
                     "collection_id": {"type": "keyword"},
@@ -60,18 +69,7 @@ def ensure_index() -> str:
                     "chunk_index": {"type": "integer"},
                     "title": {"type": "text", "fields": {"keyword": {"type": "keyword"}}},
                     "text": {"type": "text"},
-                    "metadata": {
-                        "type": "object",
-                        "dynamic": True,
-                        "dynamic_templates": [
-                            {
-                                "metadata_strings": {
-                                    "match_mapping_type": "string",
-                                    "mapping": {"type": "keyword", "ignore_above": 512},
-                                }
-                            }
-                        ],
-                    },
+                    "metadata": {"type": "object", "dynamic": True},
                 },
             },
         },
