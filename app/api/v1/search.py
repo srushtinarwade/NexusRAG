@@ -11,6 +11,7 @@ from app.auth.api_keys import Principal, require_scope
 from app.db.session import get_db
 from app.models.collection import Collection
 from app.models.content import Chunk, Document, DocumentVersion
+from app.retrieval.fusion import reciprocal_rank_fusion
 
 router = APIRouter(tags=["retrieval"])
 SUPPORTED_FILTERS = {"record_type", "status", "priority", "environment", "sla_plan"}
@@ -151,22 +152,14 @@ def search(
         chunk, document_version, document, _distance = row
         rows_by_chunk_id[str(chunk.id)] = (chunk, document_version, document)
 
-    # Reciprocal Rank Fusion combines ranks, not raw cosine/BM25 score scales.
-    fused_scores: dict[str, float] = {}
-    for rank, row in enumerate(dense_rows, start=1):
-        chunk_id = str(row[0].id)
-        fused_scores[chunk_id] = fused_scores.get(chunk_id, 0.0) + 1.0 / (RRF_K + rank)
-
-    for rank, hit in enumerate(sparse_hits, start=1):
-        chunk_id = hit.get("chunk_id")
-        if chunk_id in rows_by_chunk_id:
-            fused_scores[chunk_id] = fused_scores.get(chunk_id, 0.0) + 1.0 / (RRF_K + rank)
-
-    ranked_ids = sorted(
-        fused_scores,
-        key=lambda chunk_id: fused_scores[chunk_id],
-        reverse=True,
-    )[: body.top_k]
+    # Fuse ranks rather than comparing incompatible cosine and BM25 score scales.
+    dense_ids = [str(row[0].id) for row in dense_rows]
+    sparse_ids_in_scope = [
+        hit["chunk_id"] for hit in sparse_hits if hit.get("chunk_id") in rows_by_chunk_id
+    ]
+    fused_ranking = reciprocal_rank_fusion([dense_ids, sparse_ids_in_scope], rank_constant=RRF_K)
+    ranked_ids = [chunk_id for chunk_id, _score in fused_ranking[: body.top_k]]
+    fused_scores = dict(fused_ranking)
 
     results = []
     for chunk_id in ranked_ids:
