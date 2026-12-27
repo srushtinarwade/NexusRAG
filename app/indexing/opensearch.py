@@ -102,6 +102,32 @@ def index_chunks(records: list[dict[str, Any]]) -> int:
     )
     if errors:
         raise RuntimeError(f"OpenSearch failed to index {len(errors)} chunk(s)")
+
+    # Keep only the current indexed version for each updated source document.
+    scopes = {
+        (record["tenant_id"], record["collection_id"], record["source_id"], record["version"])
+        for record in records
+    }
+    stale_version_clauses = [
+        {
+            "bool": {
+                "must": [
+                    {"term": {"tenant_id": tenant_id}},
+                    {"term": {"collection_id": collection_id}},
+                    {"term": {"source_id": source_id}},
+                ],
+                "must_not": [{"term": {"version": version}}],
+            }
+        }
+        for tenant_id, collection_id, source_id, version in scopes
+    ]
+    if stale_version_clauses:
+        get_opensearch_client().delete_by_query(
+            index=index_name,
+            body={"query": {"bool": {"should": stale_version_clauses, "minimum_should_match": 1}}},
+            conflicts="proceed",
+            refresh=True,
+        )
     return success
 
 
