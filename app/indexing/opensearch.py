@@ -20,7 +20,13 @@ def get_opensearch_client() -> OpenSearch:
         auth = (settings.opensearch_username, settings.opensearch_password)
 
     return OpenSearch(
-        hosts=[settings.opensearch_url],
+        hosts=[
+            {
+                "host": parsed.hostname or "localhost",
+                "port": parsed.port or (443 if parsed.scheme == "https" else 80),
+                "scheme": parsed.scheme or "http",
+            }
+        ],
         http_auth=auth,
         use_ssl=parsed.scheme == "https",
         verify_certs=parsed.scheme == "https",
