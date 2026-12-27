@@ -440,6 +440,7 @@ def ingest_documents(
 
     vector_offset = 0
     skipped_records = 0
+    pending_index_records: list[dict[str, Any]] = []
     for normalized, texts in zip(documents, per_document_chunks):
         vectors = flat_vectors[vector_offset: vector_offset + len(texts)]
         vector_offset += len(texts)
@@ -508,6 +509,24 @@ def ingest_documents(
             current_job = db.get(IngestionJob, job_id)
             current_job.processed_records += 1
             db.commit()
+
+            stored_chunks = db.scalars(
+                select(Chunk).where(Chunk.document_version_id == version.id)
+            ).all()
+            pending_index_records.extend(
+                {
+                    "tenant_id": str(chunk.tenant_id),
+                    "collection_id": str(chunk.collection_id),
+                    "chunk_id": str(chunk.id),
+                    "source_id": normalized.source_id,
+                    "version": next_version,
+                    "chunk_index": chunk.chunk_index,
+                    "title": normalized.title,
+                    "text": chunk.text,
+                    "metadata": chunk.chunk_metadata,
+                }
+                for chunk in stored_chunks
+            )
         except Exception as exc:
             db.rollback()
             current_job = db.get(IngestionJob, job_id)
@@ -517,6 +536,19 @@ def ingest_documents(
                 {"source_id": normalized.source_id, "error_type": type(exc).__name__},
             ][:50]
             db.commit()
+
+    try:
+        from app.indexing.opensearch import index_chunks
+
+        index_chunks(pending_index_records)
+    except Exception as exc:
+        indexing_job = db.get(IngestionJob, job_id)
+        indexing_job.failed_records += 1
+        indexing_job.errors = [
+            *indexing_job.errors,
+            {"stage": "opensearch_indexing", "error_type": type(exc).__name__},
+        ][:50]
+        db.commit()
 
     finished_job = db.get(IngestionJob, job_id)
     finished_job.status = "completed" if finished_job.failed_records == 0 else "completed_with_errors"
