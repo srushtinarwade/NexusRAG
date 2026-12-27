@@ -15,6 +15,8 @@ from app.models.content import Chunk, Document, DocumentVersion
 router = APIRouter(tags=["retrieval"])
 SUPPORTED_FILTERS = {"record_type", "status", "priority", "environment", "sla_plan"}
 BGE_QUERY_PREFIX = "Represent this sentence for searching relevant passages: "
+RRF_K = 60
+CANDIDATE_MULTIPLIER = 5
 
 
 class SearchRequest(BaseModel):
@@ -95,6 +97,7 @@ def search(
             detail="Embedding provider is unavailable",
         ) from exc
 
+    candidate_limit = min(body.top_k * CANDIDATE_MULTIPLIER, 100)
     distance = Chunk.embedding.cosine_distance(query_vector)
     statement = (
         select(Chunk, DocumentVersion, Document, distance.label("distance"))
@@ -112,18 +115,71 @@ def search(
     for key, value in body.filters.items():
         statement = statement.where(Document.source_metadata[key].as_string() == value)
 
-    rows = db.execute(statement.order_by(distance).limit(body.top_k)).all()
-    return SearchResponse(
-        collection_id=collection.id,
-        results=[
+    dense_rows = db.execute(
+        statement.order_by(distance).limit(candidate_limit)
+    ).all()
+
+    try:
+        from app.indexing.opensearch import search_chunks
+
+        sparse_hits = search_chunks(
+            tenant_id=str(principal.tenant_id),
+            collection_id=str(collection.id),
+            query=body.query,
+            top_k=candidate_limit,
+            filters=body.filters,
+        )
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="OpenSearch BM25 retrieval is unavailable",
+        ) from exc
+
+    sparse_ids = []
+    for hit in sparse_hits:
+        try:
+            sparse_ids.append(UUID(hit["chunk_id"]))
+        except (KeyError, ValueError, TypeError):
+            continue
+
+    sparse_rows = []
+    if sparse_ids:
+        sparse_rows = db.execute(statement.where(Chunk.id.in_(sparse_ids))).all()
+
+    rows_by_chunk_id = {}
+    for row in [*dense_rows, *sparse_rows]:
+        chunk, document_version, document, _distance = row
+        rows_by_chunk_id[str(chunk.id)] = (chunk, document_version, document)
+
+    # Reciprocal Rank Fusion combines ranks, not raw cosine/BM25 score scales.
+    fused_scores: dict[str, float] = {}
+    for rank, row in enumerate(dense_rows, start=1):
+        chunk_id = str(row[0].id)
+        fused_scores[chunk_id] = fused_scores.get(chunk_id, 0.0) + 1.0 / (RRF_K + rank)
+
+    for rank, hit in enumerate(sparse_hits, start=1):
+        chunk_id = hit.get("chunk_id")
+        if chunk_id in rows_by_chunk_id:
+            fused_scores[chunk_id] = fused_scores.get(chunk_id, 0.0) + 1.0 / (RRF_K + rank)
+
+    ranked_ids = sorted(
+        fused_scores,
+        key=lambda chunk_id: fused_scores[chunk_id],
+        reverse=True,
+    )[: body.top_k]
+
+    results = []
+    for chunk_id in ranked_ids:
+        chunk, document_version, document = rows_by_chunk_id[chunk_id]
+        results.append(
             SearchHit(
                 source_id=document.source_id,
                 version=document_version.version,
                 title=str(chunk.chunk_metadata.get("title", "")),
                 text=chunk.text,
-                score=1.0 - float(chunk_distance),
+                score=fused_scores[chunk_id],
                 metadata=chunk.chunk_metadata,
             )
-            for chunk, document_version, document, chunk_distance in rows
-        ],
-    )
+        )
+
+    return SearchResponse(collection_id=collection.id, results=results)
