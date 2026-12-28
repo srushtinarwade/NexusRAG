@@ -6,29 +6,18 @@ import copy
 import hashlib
 import json
 import re
-from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
 from uuid import UUID
 
 import pyarrow.parquet as pq
 
+from app.ingestion.pipeline import NormalizedDocument, process_documents
+
 DATASET_NAME = "ameau01/synthetic-it-support-tickets"
 DATASET_REVISION = "e5ebd6c6bb955c136c9f45b6fe1503d8331d0a91"
 DATASET_URL = f"https://huggingface.co/datasets/{DATASET_NAME}"
 DATASET_FILES = ("train.parquet", "pii.json", "retention.json")
-
-
-@dataclass(frozen=True)
-class NormalizedDocument:
-    source_id: str
-    title: str
-    content: str
-    content_hash: str
-    metadata: dict[str, Any]
-
-    def to_dict(self) -> dict[str, Any]:
-        return asdict(self)
 
 
 def _path_parts(path: str) -> list[str | int]:
@@ -242,6 +231,7 @@ def normalize_record(record: dict[str, Any]) -> NormalizedDocument:
         content=content,
         content_hash=hashlib.sha256(content.encode("utf-8")).hexdigest(),
         metadata=metadata,
+        source_type="huggingface_dataset",
     )
 
 
@@ -322,212 +312,36 @@ def download_dataset(raw_dir: Path) -> None:
         )
 
 
-def chunk_document(
-    document: NormalizedDocument,
-    max_chars: int = 1800,
-    overlap_chars: int = 180,
-) -> list[str]:
-    """Make bounded chunks while keeping ticket sections together where possible."""
-    if max_chars < 200 or overlap_chars < 0 or overlap_chars >= max_chars:
-        raise ValueError("Invalid chunk size or overlap")
-
-    paragraphs = [part.strip() for part in document.content.split("\n\n") if part.strip()]
-    chunks: list[str] = []
-    current = ""
-
-    def add_long_paragraph(paragraph: str) -> None:
-        start = 0
-        while start < len(paragraph):
-            end = min(start + max_chars, len(paragraph))
-            if end < len(paragraph):
-                boundary = paragraph.rfind(" ", start, end)
-                if boundary > start + max_chars // 2:
-                    end = boundary
-            piece = paragraph[start:end].strip()
-            if piece:
-                chunks.append(piece)
-            if end >= len(paragraph):
-                break
-            start = max(start + 1, end - overlap_chars)
-            while start < len(paragraph) and paragraph[start].isspace():
-                start += 1
-
-    for paragraph in paragraphs:
-        if len(paragraph) > max_chars:
-            if current:
-                chunks.append(current)
-                current = ""
-            add_long_paragraph(paragraph)
-            continue
-        candidate = f"{current}\n\n{paragraph}" if current else paragraph
-        if len(candidate) <= max_chars:
-            current = candidate
-        else:
-            chunks.append(current)
-            current = paragraph
-    if current:
-        chunks.append(current)
-
-    title_prefix = f"Incident: {document.title}"
-    return [chunk if chunk.startswith(title_prefix) else f"{title_prefix}\n\n{chunk}" for chunk in chunks]
-
-
 def ingest_documents(
-    documents: list[NormalizedDocument],
-    db,
-    tenant_id: UUID,
-    collection_id: UUID,
-    batch_size: int = 32,
+    documents: list[NormalizedDocument], db, tenant_id: UUID, collection_id: UUID, batch_size: int = 8,
 ) -> dict[str, Any]:
-    """Embed and version normalized documents in the selected collection."""
-    from sentence_transformers import SentenceTransformer
-    from sqlalchemy import select
-    import torch
-
+    """Run the dataset adapter through the shared ingestion pipeline."""
     from app.models.collection import Collection
-    from app.models.content import Chunk, Document, DocumentVersion, IngestionJob
+    from app.models.content import IngestionJob
     from app.models.identity import utc_now
 
     collection = db.get(Collection, collection_id)
     if collection is None or collection.tenant_id != tenant_id:
         raise ValueError("Collection does not belong to the requested tenant")
-    if collection.embedding_dimensions != 768:
-        raise ValueError("The initial ingestion provider supports 768-dimensional embeddings")
-
     job = IngestionJob(
-        tenant_id=tenant_id,
-        collection_id=collection_id,
-        source=DATASET_NAME,
-        status="running",
-        total_records=len(documents),
-        started_at=utc_now(),
+        tenant_id=tenant_id, collection_id=collection_id, source=DATASET_NAME,
+        status="running", total_records=len(documents), started_at=utc_now(),
     )
     db.add(job)
     db.commit()
     job_id = job.id
-
     try:
-        device = "cuda" if torch.cuda.is_available() else "cpu"
-        model = SentenceTransformer(collection.embedding_model, device=device)
-        per_document_chunks = [chunk_document(document) for document in documents]
-        flat_texts = [chunk for chunks in per_document_chunks for chunk in chunks]
-        encoded_vectors = model.encode(
-            flat_texts,
-            batch_size=batch_size,
-            normalize_embeddings=True,
-            show_progress_bar=True,
-        )
-        flat_vectors = [
-            vector.tolist() if hasattr(vector, "tolist") else list(vector)
-            for vector in encoded_vectors
-        ]
-        if len(flat_vectors) != len(flat_texts) or any(len(vector) != 768 for vector in flat_vectors):
-            raise ValueError("Embedding provider returned an unexpected vector shape")
-    except KeyboardInterrupt:
-        failed_job = db.get(IngestionJob, job_id)
-        failed_job.status = "cancelled"
-        failed_job.errors = [{"error_type": "KeyboardInterrupt"}]
-        failed_job.finished_at = utc_now()
-        db.commit()
+        skipped = process_documents(db, collection, job, documents, batch_size)
+        job.status = "completed" if job.failed_records == 0 else "completed_with_errors"
+    except (Exception, KeyboardInterrupt) as exc:
+        db.rollback()
+        job = db.get(IngestionJob, job_id)
+        job.status = "cancelled" if isinstance(exc, KeyboardInterrupt) else "failed"
         raise
-    except Exception as exc:
-        failed_job = db.get(IngestionJob, job_id)
-        failed_job.status = "failed"
-        failed_job.errors = [{"error_type": type(exc).__name__}]
-        failed_job.finished_at = utc_now()
+    finally:
+        job.finished_at = utc_now()
         db.commit()
-        raise
-
-    vector_offset = 0
-    skipped_records = 0
-    for normalized, texts in zip(documents, per_document_chunks):
-        vectors = flat_vectors[vector_offset: vector_offset + len(texts)]
-        vector_offset += len(texts)
-        try:
-            existing = db.scalar(
-                select(Document).where(
-                    Document.tenant_id == tenant_id,
-                    Document.collection_id == collection_id,
-                    Document.source_id == normalized.source_id,
-                )
-            )
-            if existing is not None and existing.content_hash == normalized.content_hash:
-                skipped_records += 1
-                current_job = db.get(IngestionJob, job_id)
-                current_job.processed_records += 1
-                db.commit()
-                continue
-
-            next_version = 1 if existing is None else existing.current_version + 1
-            if existing is None:
-                existing = Document(
-                    tenant_id=tenant_id,
-                    collection_id=collection_id,
-                    source_id=normalized.source_id,
-                    source_type="huggingface_dataset",
-                    content_hash=normalized.content_hash,
-                    current_version=next_version,
-                    status="active",
-                    source_metadata=normalized.metadata,
-                )
-                db.add(existing)
-                db.flush()
-            else:
-                existing.content_hash = normalized.content_hash
-                existing.current_version = next_version
-                existing.status = "active"
-                existing.source_metadata = normalized.metadata
-                existing.updated_at = utc_now()
-
-            version = DocumentVersion(
-                document_id=existing.id,
-                tenant_id=tenant_id,
-                collection_id=collection_id,
-                version=next_version,
-                content_hash=normalized.content_hash,
-                content=normalized.content,
-            )
-            db.add(version)
-            db.flush()
-            for index, (chunk_text, vector) in enumerate(zip(texts, vectors)):
-                chunk_hash = hashlib.sha256(chunk_text.encode("utf-8")).hexdigest()
-                db.add(
-                    Chunk(
-                        tenant_id=tenant_id,
-                        collection_id=collection_id,
-                        document_version_id=version.id,
-                        chunk_index=index,
-                        text=chunk_text,
-                        content_hash=chunk_hash,
-                        embedding_model=collection.embedding_model,
-                        chunk_metadata={"title": normalized.title, **normalized.metadata},
-                        embedding=vector,
-                    )
-                )
-            db.flush()
-            current_job = db.get(IngestionJob, job_id)
-            current_job.processed_records += 1
-            db.commit()
-        except Exception as exc:
-            db.rollback()
-            current_job = db.get(IngestionJob, job_id)
-            current_job.failed_records += 1
-            current_job.errors = [
-                *current_job.errors,
-                {"source_id": normalized.source_id, "error_type": type(exc).__name__},
-            ][:50]
-            db.commit()
-
-    finished_job = db.get(IngestionJob, job_id)
-    finished_job.status = "completed" if finished_job.failed_records == 0 else "completed_with_errors"
-    finished_job.finished_at = utc_now()
-    db.commit()
     return {
-        "job_id": str(job_id),
-        "total_records": len(documents),
-        "processed_records": finished_job.processed_records,
-        "failed_records": finished_job.failed_records,
-        "skipped_unchanged": skipped_records,
-        "status": finished_job.status,
+        "job_id": str(job.id), "total_records": len(documents), "processed_records": job.processed_records,
+        "failed_records": job.failed_records, "skipped_unchanged": skipped, "status": job.status,
     }
-

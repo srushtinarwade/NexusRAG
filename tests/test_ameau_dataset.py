@@ -1,4 +1,8 @@
 import pytest
+import base64
+import io
+
+from app.ingestion.pipeline import NormalizedDocument, parse_file, split_document
 
 from app.ingestion.ameau_dataset import (
     normalize_record,
@@ -83,4 +87,55 @@ def test_normalizer_returns_provenance_and_searchable_resolution():
     assert "Connection pool was exhausted" in document.content
     assert "Increase pool size" in document.content
     assert len(document.content_hash) == 64
+
+
+def test_file_parsing_and_chunk_bounds():
+    def upload(filename, content, **extra):
+        return {
+            "filename": filename, "source_id": filename,
+            "content_base64": base64.b64encode(content).decode(), **extra,
+        }
+
+    txt = parse_file(upload("notes.txt", b"  Network issue\r\n\r\nCheck routing.  "))
+    assert txt[0].content == "Network issue\n\nCheck routing."
+    csv = parse_file(upload(
+        "tickets.csv", b"id,title,body\n1,VPN,Reconnect\n2,Login,Reset password\n",
+        fields={"id": "id", "title": "title", "text": "body"},
+    ))
+    assert [doc.source_id for doc in csv] == ["tickets.csv#1", "tickets.csv#2"]
+    long_doc = NormalizedDocument("id", "Title", "word " * 500, "hash", {})
+    chunks = split_document(long_doc, {"max_chars": 300, "overlap_chars": 40})
+    assert len(chunks) > 1 and all(len(chunk) <= 300 for chunk in chunks)
+
+
+def test_docx_and_pdf_parsing():
+    from docx import Document as WordDocument
+    from pypdf import PdfWriter
+    from pypdf.generic import DecodedStreamObject, NameObject, DictionaryObject
+
+    word = WordDocument()
+    word.add_paragraph("Network procedure")
+    word_bytes = io.BytesIO()
+    word.save(word_bytes)
+    writer = PdfWriter()
+    page = writer.add_blank_page(width=300, height=300)
+    font = DictionaryObject({
+        NameObject("/Type"): NameObject("/Font"),
+        NameObject("/Subtype"): NameObject("/Type1"),
+        NameObject("/BaseFont"): NameObject("/Helvetica"),
+    })
+    page[NameObject("/Resources")] = DictionaryObject({
+        NameObject("/Font"): DictionaryObject({NameObject("/F1"): writer._add_object(font)})
+    })
+    stream = DecodedStreamObject()
+    stream.set_data(b"BT /F1 12 Tf 20 200 Td (Network procedure) Tj ET")
+    page[NameObject("/Contents")] = writer._add_object(stream)
+    pdf_bytes = io.BytesIO()
+    writer.write(pdf_bytes)
+    for filename, data in (("notes.docx", word_bytes.getvalue()), ("notes.pdf", pdf_bytes.getvalue())):
+        result = parse_file({
+            "filename": filename, "source_id": filename,
+            "content_base64": base64.b64encode(data).decode(),
+        })
+        assert "Network procedure" in result[0].content
 

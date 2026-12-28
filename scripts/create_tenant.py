@@ -20,7 +20,7 @@ def main() -> None:
             tenant_id=tenant.id,
             label=args.label,
             key_hash=hash_api_key(raw_key),
-            scopes=["collections:read", "collections:write", "retrieval:query"],
+            scopes=["collections:read", "collections:write", "retrieval:query", "ingestion:read", "ingestion:write"],
         ))
         db.commit()
         print(f"Tenant created: {tenant.id}")

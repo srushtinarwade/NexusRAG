@@ -15,9 +15,12 @@ class Settings:
         "postgresql+psycopg://nexusrag:nexusrag_local_dev@localhost:5432/nexusrag",
     )
     log_level: str = os.getenv("NEXUSRAG_LOG_LEVEL", "INFO")
+    opensearch_url: str = os.getenv("NEXUSRAG_OPENSEARCH_URL", "http://localhost:9200")
+    opensearch_username: str | None = os.getenv("NEXUSRAG_OPENSEARCH_USERNAME") or None
+    opensearch_password: str | None = os.getenv("NEXUSRAG_OPENSEARCH_PASSWORD") or None
+    opensearch_index: str = os.getenv("NEXUSRAG_OPENSEARCH_INDEX", "nexusrag-chunks-v1")
 
 
 @lru_cache
 def get_settings() -> Settings:
     return Settings()
-
