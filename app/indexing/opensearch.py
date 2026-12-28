@@ -120,19 +120,35 @@ def index_chunks(records: list[dict[str, Any]]) -> int:
                     {"term": {"collection_id": collection_id}},
                     {"term": {"source_id": source_id}},
                 ],
-                "must_not": [{"term": {"version": version}}],
+                "filter": [{"range": {"version": {"lt": version}}}],
             }
         }
         for tenant_id, collection_id, source_id, version in scopes
     ]
-    if stale_version_clauses:
+    for start in range(0, len(stale_version_clauses), 100):
         get_opensearch_client().delete_by_query(
             index=index_name,
-            body={"query": {"bool": {"should": stale_version_clauses, "minimum_should_match": 1}}},
+            body={"query": {"bool": {
+                "should": stale_version_clauses[start:start + 100], "minimum_should_match": 1
+            }}},
             conflicts="proceed",
             refresh=True,
         )
     return success
+
+
+def delete_document_chunks(tenant_id: str, collection_id: str, source_id: str, version: int) -> None:
+    """Remove indexed versions through the deleted version, allowing safe retries."""
+    client = get_opensearch_client()
+    index_name = get_settings().opensearch_index
+    if not client.indices.exists(index=index_name):
+        return
+    client.delete_by_query(index=index_name, refresh=True, conflicts="proceed", body={
+        "query": {"bool": {"filter": [
+            {"term": {"tenant_id": tenant_id}}, {"term": {"collection_id": collection_id}},
+            {"term": {"source_id": source_id}}, {"range": {"version": {"lte": version}}},
+        ]}}
+    })
 
 
 def search_chunks(

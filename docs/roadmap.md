@@ -3,8 +3,8 @@
 ## Current status — 2026-12-26
 
 - **Phase 1 is complete:** the authenticated tenant and collection API, PostgreSQL schema, migrations, and health checks run locally.
-- **Phase 2 is partly complete:** the selected dataset is sanitized and indexed as 745 versioned documents and 3,503 pgvector chunks. General-purpose CSV/TXT/PDF/DOCX connectors, background workers, and OpenSearch indexing remain open.
-- **Phase 3 has started:** `/v1/search` performs tenant-scoped dense retrieval from pgvector. BM25, hybrid RRF, reranking, and retrieval benchmarks remain open.
+- **Phase 2 is complete for local use.** The selected dataset has 745 versioned documents and 3,503 chunks in both pgvector and OpenSearch. File parsing, configurable chunking, background jobs, version updates, deletion and retry are implemented. The worker uses PostgreSQL for job coordination.
+- **Phase 3 is implemented for local use:** dense, BM25 and hybrid RRF search, an automatic planner, collection settings and optional cross-encoder reranking are available. Comparative quality and latency benchmarks remain for Phase 5.
 
 ## Phase 0 — Architecture and technical design
 

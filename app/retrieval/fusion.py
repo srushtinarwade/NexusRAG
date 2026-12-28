@@ -17,7 +17,7 @@ def reciprocal_rank_fusion(
     sequence = 0
 
     for ranked_ids in ranked_lists:
-        for rank, item_id in enumerate(ranked_ids, start=1):
+        for rank, item_id in enumerate(dict.fromkeys(ranked_ids), start=1):
             if item_id not in first_seen:
                 first_seen[item_id] = sequence
                 sequence += 1

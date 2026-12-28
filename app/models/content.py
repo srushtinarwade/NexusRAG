@@ -97,6 +97,7 @@ class Chunk(Base):
 class IngestionJob(Base):
     __tablename__ = "ingestion_jobs"
     __table_args__ = (
+        UniqueConstraint("collection_id", "request_hash", name="uq_ingestion_collection_request"),
         ForeignKeyConstraint(
             ["collection_id", "tenant_id"],
             ["collections.id", "collections.tenant_id"],
@@ -111,6 +112,8 @@ class IngestionJob(Base):
     )
     collection_id: Mapped[UUID] = mapped_column(Uuid, nullable=False, index=True)
     source: Mapped[str] = mapped_column(String(300), nullable=False)
+    request_hash: Mapped[str | None] = mapped_column(String(64))
+    payload: Mapped[dict | None] = mapped_column(JSON)
     status: Mapped[str] = mapped_column(String(32), default="queued", nullable=False)
     total_records: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     processed_records: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
